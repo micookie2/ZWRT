@@ -1,0 +1,121 @@
+name: Build ZWRT Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_profile:
+        description: 'Target device profile (e.g. zte_f7005mv3)'
+        required: true
+        default: 'zte_f7005mv3'
+        type: string
+      branch:
+        description: 'Source branch to build from'
+        required: true
+        default: 'next'
+        type: choice
+        options:
+          - next
+          - master
+      publish_release:
+        description: 'Publish built firmware files to GitHub Releases'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ inputs.device_profile || 'zte_f7005mv3' }} (${{ inputs.branch || 'next' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+
+    steps:
+      - name: Maximize runner disk space
+        run: |
+          echo "=== Disk space before cleanup ==="
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          docker image prune -a -f || true
+          echo "=== Disk space after cleanup ==="
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ca-certificates ccache clang cmake cpio curl device-tree-compiler file \
+            flex gawk gcc-multilib g++-multilib genisoimage gettext git gperf haveged \
+            help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev \
+            libgmp3-dev libgnutls28-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+            libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev lld llvm \
+            ninja-build p7zip p7zip-full patch pkgconf python3 python3-docutils python3-pip \
+            python3-ply python3-pyelftools python3-setuptools re2c rsync scons \
+            squashfs-tools swig texinfo unzip wget xmlto xxd xz-utils zlib1g-dev zstd
+
+      - name: Checkout ZWRT source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || 'next' }}
+
+      - name: Update & install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure target profile
+        env:
+          DEVICE_PROFILE: ${{ inputs.device_profile || 'zte_f7005mv3' }}
+        run: |
+          cat > .config <<EOF
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE_PROFILE}=y
+          EOF
+          make defconfig
+          echo "=== Target & ZTE package config ==="
+          grep -E '^(CONFIG_TARGET_zte|CONFIG_TARGET_ROOTFS_INITRAMFS|CONFIG_PACKAGE_kmod-zte|CONFIG_PACKAGE_zte-)' .config || true
+
+      - name: Download package sources
+        run: |
+          make download -j8 || make download -j1 V=s
+
+      - name: Compile firmware
+        run: |
+          echo "Building with $(nproc) CPU cores..."
+          if ! make -j"$(nproc)"; then
+            echo "Parallel build failed; retrying single-threaded with V=s..."
+            make -j1 V=s
+          fi
+
+      - name: Check output images
+        id: output
+        run: |
+          OUT_DIR="bin/targets/zte/zx279133"
+          test -d "$OUT_DIR"
+          ls -lh "$OUT_DIR"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "out_dir=$OUT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-${{ inputs.device_profile || 'zte_f7005mv3' }}-${{ inputs.branch || 'next' }}-${{ steps.output.outputs.commit }}
+          path: bin/targets/zte/zx279133/**
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release != false }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROFILE: ${{ inputs.device_profile || 'zte_f7005mv3' }}
+          BRANCH: ${{ inputs.branch || 'next' }}
+          COMMIT: ${{ steps.output.outputs.commit }}
+        run: |
+          TAG="zwrt-${PROFILE}-${BRANCH}-${COMMIT}-run${{ github.run_number }}"
+          FILES=$(find bin/targets/zte/zx279133 -maxdepth 1 -type f | sort)
+          gh release create "$TAG" $FILES \
+            --title "ZWRT ${PROFILE} (${BRANCH} @ ${COMMIT})" \
+            --notes "Automated GitHub Actions build from \`${BRANCH}\` (\`${COMMIT}\`) for device profile \`${PROFILE}\`."
