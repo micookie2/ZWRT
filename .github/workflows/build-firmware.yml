@@ -122,6 +122,6 @@ jobs:
         run: |
           TAG="zwrt-${PROFILE}-${BRANCH}-${GITVER}-run${{ github.run_number }}"
           FILES=$(find bin/targets/zte/zx279133 -maxdepth 1 -type f | sort)
-          gh release create "$TAG" $FILES \
+          gh release create "$TAG" $FILES -R "${{ github.repository }}" --target "${{ github.ref_name }}" \
             --title "ZWRT ${PROFILE} (${BRANCH} @ ${GITVER})" \
             --notes "Automated GitHub Actions build from upstream \`fxfall/ZWRT\` \`${BRANCH}\` (\`${GITVER}\`, commit \`${COMMIT}\`) for device profile \`${PROFILE}\`."
