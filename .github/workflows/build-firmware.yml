@@ -9,7 +9,7 @@ on:
         default: 'zte_f7005mv3'
         type: string
       branch:
-        description: 'Source branch to build from'
+        description: 'Upstream branch to build from (fxfall/ZWRT)'
         required: true
         default: 'next'
         type: choice
@@ -55,10 +55,14 @@ jobs:
             python3-ply python3-pyelftools python3-setuptools re2c rsync scons \
             squashfs-tools swig texinfo unzip wget xmlto xxd xz-utils zlib1g-dev zstd
 
-      - name: Checkout ZWRT source
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.branch || 'next' }}
+      - name: Clone upstream ZWRT source (full history)
+        env:
+          BRANCH: ${{ inputs.branch || 'next' }}
+        run: |
+          rm -rf ./* ./.[!.]* 2>/dev/null || true
+          git clone --branch "$BRANCH" --single-branch https://github.com/fxfall/ZWRT.git .
+          echo "Upstream HEAD commit: $(git rev-parse --short HEAD)"
+          echo "Resolved Git revision: $(./scripts/getver.sh)"
 
       - name: Update & install feeds
         run: |
@@ -97,12 +101,13 @@ jobs:
           test -d "$OUT_DIR"
           ls -lh "$OUT_DIR"
           echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "gitver=$(./scripts/getver.sh)" >> "$GITHUB_OUTPUT"
           echo "out_dir=$OUT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zwrt-${{ inputs.device_profile || 'zte_f7005mv3' }}-${{ inputs.branch || 'next' }}-${{ steps.output.outputs.commit }}
+          name: zwrt-${{ inputs.device_profile || 'zte_f7005mv3' }}-${{ inputs.branch || 'next' }}-${{ steps.output.outputs.gitver }}
           path: bin/targets/zte/zx279133/**
           retention-days: 30
 
@@ -113,9 +118,10 @@ jobs:
           PROFILE: ${{ inputs.device_profile || 'zte_f7005mv3' }}
           BRANCH: ${{ inputs.branch || 'next' }}
           COMMIT: ${{ steps.output.outputs.commit }}
+          GITVER: ${{ steps.output.outputs.gitver }}
         run: |
-          TAG="zwrt-${PROFILE}-${BRANCH}-${COMMIT}-run${{ github.run_number }}"
+          TAG="zwrt-${PROFILE}-${BRANCH}-${GITVER}-run${{ github.run_number }}"
           FILES=$(find bin/targets/zte/zx279133 -maxdepth 1 -type f | sort)
           gh release create "$TAG" $FILES \
-            --title "ZWRT ${PROFILE} (${BRANCH} @ ${COMMIT})" \
-            --notes "Automated GitHub Actions build from \`${BRANCH}\` (\`${COMMIT}\`) for device profile \`${PROFILE}\`."
+            --title "ZWRT ${PROFILE} (${BRANCH} @ ${GITVER})" \
+            --notes "Automated GitHub Actions build from upstream \`fxfall/ZWRT\` \`${BRANCH}\` (\`${GITVER}\`, commit \`${COMMIT}\`) for device profile \`${PROFILE}\`."
